@@ -1,8 +1,30 @@
 # Jenkins Project0 — Pizza Shop
 
-A Java web application that builds into a `.war` with Maven and deploys to Apache Tomcat. The app serves a pizza shop landing page with a live menu, an interactive cart, and a JSON menu API.
-Confirmed github actions that the code is clean and live and will deploy
-Continuous integration packages the WAR and deploys it to Tomcat; the same image can also be built and run with Docker.
+Pizza Shop Web ApplicationA Java web application for a pizza shop, built with Maven and deployed to Apache Tomcat.
+It features a landing page with a live menu, an interactive shopping cart, and a JSON menu API.Features
+Landing Page – Clean, modern pizza shop homepage
+Live Menu – Dynamically displayed pizza menu
+Interactive Cart – Add/remove items and manage orders in the browser
+JSON Menu API – RESTful endpoint that serves the menu as JSON
+Tech Stack
+Java
+Maven (builds a .war package)
+Apache Tomcat
+Docker (optional containerized deployment)
+
+Continuous Integration & DeploymentGitHub Actions is configured to:
+
+Build and package the application into a WAR file using maven
+Deploy the WAR to Apache Tomcat@9
+Verify the application is clean and live
+The same Docker image used in CI can also be built and run locally.
+
+Getting StartedPrerequisites
+
+Java 17+ (or the version required by the project)
+Maven 3.8+
+Apache Tomcat 9/10
+Docker (optional)
 
 ## Project structure
 
