@@ -1,127 +1,224 @@
-# Jenkins Project0 — Pizza Shop
+# Pizza Shop CI/CD with Jenkins
 
-Pizza Shop Web ApplicationA Java web application for a pizza shop, built with Maven and deployed to Apache Tomcat.
-It features a landing page with a live menu, an interactive shopping cart, and a JSON menu API.Features
-Landing Page – Clean, modern pizza shop homepage
-Live Menu – Dynamically displayed pizza menu
-Interactive Cart – Add/remove items and manage orders in the browser
-JSON Menu API – RESTful endpoint that serves the menu as JSON
-Tech Stack
-Java
-Maven (builds a .war package)
-Apache Tomcat
-Docker (optional containerized deployment)
+A Java web app (Servlets, Maven WAR, Tomcat 9) with a Jenkins pipeline that
+builds it, tests it, checks code quality, packages it as a Docker image, scans
+the image for vulnerabilities, pushes it to Docker Hub, deploys it to an EC2
+server with Ansible, and smoke-tests the result. A runbook covers rollback.
 
-Continuous Integration & DeploymentGitHub Actions is configured to:
+The app itself is small on purpose: a landing page, a cart in the browser, a
+JSON menu API at `/api/pizzas`, and a health check at `/health`. The point is
+the delivery pipeline around it.
 
-Build and package the application into a WAR file using maven
-Deploy the WAR to Apache Tomcat@9
-Verify the application is clean and live
-The same Docker image used in CI can also be built and run locally.
+## Architecture
 
-Getting StartedPrerequisites
+### Pipeline
 
-Java 17+ (or the version required by the project)
-Maven 3.8+
-Apache Tomcat 9/10
-Docker (optional)
+```mermaid
+flowchart LR
+    gh["GitHub<br/>Jenkins_Project0"] --> co["Checkout"]
+    subgraph jenkins["Jenkins pipeline (Jenkinsfile)"]
+        co --> bt["Build and test<br/>mvn clean verify<br/>JUnit 5 + JaCoCo"]
+        bt --> sq["SonarQube analysis<br/>+ quality gate<br/>(optional)"]
+        sq --> img["Docker image<br/>multi-stage build"]
+        img --> tv["Trivy scan<br/>fail on CRITICAL"]
+        tv --> push["Push to Docker Hub<br/>tag = build number"]
+        push --> dep["Deploy with Ansible<br/>(optional)"]
+        dep --> smoke["Smoke test<br/>/health and /api/pizzas"]
+    end
+    push --> hub[("Docker Hub<br/>pizza-shop:N")]
+    dep --> ec2["EC2 server<br/>Ubuntu + Docker"]
+    hub -. "docker pull" .-> ec2
+    smoke -- "fails" --> rb["Rollback runbook<br/>ansible/rollback.yml"]
+```
+
+### Runtime
+
+```mermaid
+flowchart LR
+    user["Browser"] -- "HTTP :80" --> sg["Security group<br/>80 from anywhere<br/>22 from your IP only"]
+    subgraph ec2["EC2: Ubuntu 24.04"]
+        sg --> docker["Docker"]
+        docker --> ctr["pizza-shop container<br/>Tomcat 9, JDK 17<br/>non-root user, port 8080"]
+        state["/opt/pizza-shop<br/>current-tag<br/>previous-tag"]
+    end
+    ctr --> page["/  landing page"]
+    ctr --> api["/api/pizzas  JSON menu"]
+    ctr --> health["/health  status ok"]
+```
 
 ## Project structure
 
-```
+```text
 Jenkins_Project0/
-├── pom.xml                              # Maven POM — war packaging
-├── Jenkinsfile                          # CI/CD pipeline
-├── Dockerfile                           # Multi-stage build: Maven → Tomcat
-├── docker-compose.yml
-├── src/main/
-│   ├── java/com/pizzashop/
-│   │   └── PizzaServlet.java            # JSON menu API (/api/pizzas)
-│   └── webapp/
-│       ├── index.jsp                    # Pizza shop landing page
-│       ├── style.css                    # Pizza theme styling
-│       └── script.js                    # Cart and ordering logic
-└── .github/
-    └── workflows/
-        └── ci.yml                       # Build on push / PR
+├── Jenkinsfile                 # the pipeline
+├── Dockerfile                  # Maven build stage -> Tomcat runtime stage (non-root)
+├── docker-compose.yml          # run the image locally
+├── pom.xml                     # Java 17, JUnit 5, Mockito, JaCoCo, WAR packaging
+├── src/main/java/com/pizzashop/
+│   ├── Pizza.java              # menu item (record, validates name and price)
+│   ├── MenuService.java        # the menu, kept apart from the servlet for testing
+│   ├── PizzaServlet.java       # GET /api/pizzas
+│   └── HealthServlet.java      # GET /health
+├── src/main/webapp/            # index.jsp, style.css, script.js (cart)
+├── src/test/java/com/pizzashop/
+│   ├── MenuServiceTest.java
+│   └── PizzaServletTest.java
+├── ansible/
+│   ├── deploy.yml              # install Docker, save previous tag, run new tag, wait for /health
+│   ├── rollback.yml            # run the previous tag, wait for /health
+│   ├── requirements.yml        # community.docker collection
+│   └── inventory.ini.example
+├── docs/RUNBOOK-rollback.md
+└── screenshots/                # proof of each stage (see screenshots/README.md)
 ```
 
-## Requirements
+## Step-by-step guide
 
-- JDK 11+
-- Maven 3.8+
-- Apache Tomcat 9 (or Docker)
+### Part 1: Run it on your laptop
 
-## Build
+**1. Install the tools.** Java 17, Maven 3.9, and Docker Desktop.
 
 ```bash
-mvn clean package
+java -version    # 17 or newer
+mvn -version
+docker info
 ```
 
-Produces `target/pizza-shop.war`.
-
-## Run with Docker
+**2. Build and run the tests.**
 
 ```bash
-docker build -t jenkins-project0 .
-docker run -d -p 8080:8080 --name pizza-shop jenkins-project0
+git clone https://github.com/the-jodingo/Jenkins_Project0.git
+cd Jenkins_Project0
+mvn -B clean verify
 ```
 
-Or with Compose:
+Expect `Tests run: 7, Failures: 0`. The WAR is `target/pizza-shop.war`, and the
+coverage report is `target/site/jacoco/index.html`.
+
+**3. Run the container.**
 
 ```bash
 docker compose up --build -d
+curl http://localhost:8080/health        # {"status":"ok"}
+curl http://localhost:8080/api/pizzas    # the menu as JSON
 ```
 
-Visit `http://localhost:8080`.
+Open <http://localhost:8080> in a browser. Stop it with `docker compose down`.
 
-## Deploy to a running Tomcat
+### Part 2: Set up Jenkins
 
-The app is served at the server root, so copy the WAR in as `ROOT.war`:
+**4. Plugins.** In *Manage Jenkins → Plugins*, install: Pipeline, Git,
+JUnit, Credentials Binding, SSH Credentials, Timestamper, Workspace Cleanup,
+and (only for Part 4) SonarQube Scanner.
+
+**5. Tools.** In *Manage Jenkins → Tools*, add:
+
+| Tool | Name (must match the Jenkinsfile) |
+|---|---|
+| JDK 17 | `jdk-17` |
+| Maven 3.9 | `maven-3` |
+
+The Jenkins agent also needs `docker` (and for Part 3, `ansible`) on its PATH.
+Run `docker ps` as the Jenkins user to check.
+
+**6. Credentials.** In *Manage Jenkins → Credentials*, add:
+
+| ID | Type | Value |
+|---|---|---|
+| `dockerhub-creds` | Username with password | Your Docker Hub user and an access token |
+| `ec2-ssh-key` | SSH username with private key | User `ubuntu` and your EC2 key pair (Part 3) |
+| `ansible-inventory` | Secret file | Your `inventory.ini` (Part 3) |
+
+**7. Create the job.** *New Item → Pipeline*. Under *Pipeline*, choose
+*Pipeline script from SCM*, Git, this repo's URL, branch `*/master`, script
+path `Jenkinsfile`.
+
+**8. First run.** Click *Build with Parameters*, set `DOCKERHUB_USER` to your
+Docker Hub name, and leave the other boxes unticked. Expect these stages to
+pass: Checkout, Build and test, Docker image, Trivy scan.
+
+**9. Push the image.** Run again with `PUSH_IMAGE` ticked. Check Docker Hub
+for `pizza-shop` with a tag equal to the build number.
+
+### Part 3: Deploy to EC2 with Ansible
+
+**10. Launch the server.** In the EC2 console, launch an Ubuntu 24.04
+`t3.micro` with your key pair. Security group: SSH (22) from *My IP* only,
+HTTP (80) from anywhere.
+
+**11. Write the inventory.**
 
 ```bash
-export CATALINA_HOME=/path/to/tomcat
-"$CATALINA_HOME/bin/shutdown.sh" 2>/dev/null
-rm -rf "$CATALINA_HOME/webapps/ROOT" "$CATALINA_HOME/webapps/ROOT.war"
-cp target/pizza-shop.war "$CATALINA_HOME/webapps/ROOT.war"
-"$CATALINA_HOME/bin/startup.sh"
+cp ansible/inventory.ini.example ansible/inventory.ini
+# put the server's public IP in ansible_host
 ```
 
-Verify:
+`inventory.ini` is git-ignored. Upload the same file to Jenkins as the
+`ansible-inventory` credential.
+
+**12. Test the playbook from your laptop.**
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080/
-curl -s http://localhost:8080/api/pizzas
+cd ansible
+ansible-galaxy collection install -r requirements.yml
+ansible-playbook -i inventory.ini deploy.yml --private-key ~/.ssh/<your-key>.pem \
+  -e image_repo=<dockerhub-user>/pizza-shop -e image_tag=<build-number>
+curl http://<server-ip>/health
 ```
 
-## Jenkins pipeline
+**13. Deploy from Jenkins.** Build with `PUSH_IMAGE`, `DEPLOY` ticked and
+`APP_URL` set to `http://<server-ip>`. The smoke test fails the build if
+`/health` or `/api/pizzas` does not answer.
 
-| Stage | Action |
-|-------|--------|
-| Checkout | Pull source from SCM |
-| Build | `mvn clean compile` |
-| Test | `mvn test` with JUnit results |
-| Package WAR | `mvn war:war`, archive the artifact |
-| Deploy to Tomcat | Upload the WAR via the Tomcat Manager |
-| Verify | Assert HTTP 200 on the deployed app |
+**14. Practice a rollback.** Follow [docs/RUNBOOK-rollback.md](docs/RUNBOOK-rollback.md)
+once while nothing is broken, so you know it works.
 
-The deploy stage reads a Jenkins credential with the ID `tomcat-creds`. On the Tomcat side, a manager user with the `manager-script` role is required in `conf/tomcat-users.xml`.
+### Part 4: Add the SonarQube quality gate (optional)
 
-## API
+**15. Start SonarQube locally.**
 
-`GET /api/pizzas`
-
-```json
-{
-  "menu": [
-    {"name": "Cheese Margherita", "price": 12.99},
-    {"name": "Pepperoni Classic", "price": 16.99},
-    {"name": "Veggie Delight",     "price": 14.50}
-  ],
-  "shopName": "Pizza Shop",
-  "deliveryTime": "30-45 mins"
-}
+```bash
+docker run -d --name sonarqube -p 9000:9000 sonarqube:lts-community
 ```
+
+Open <http://localhost:9000>, sign in as `admin` / `admin`, change the
+password, and create a token.
+
+**16. Connect Jenkins.** In *Manage Jenkins → System → SonarQube servers*, add
+a server named `sonarqube`, URL `http://<sonarqube-host>:9000`, and the token
+as a Secret text credential. In SonarQube, add a webhook to
+`http://<jenkins-host>:8080/sonarqube-webhook/` so the quality gate result
+reaches Jenkins.
+
+**17. Run with `RUN_SONAR` ticked.** The build stops if the quality gate fails.
+
+### Part 5: Save proof and clean up
+
+**18. Screenshots.** Capture the list in [screenshots/README.md](screenshots/README.md).
+
+**19. Clean up.** Terminate the EC2 instance, and stop SonarQube with
+`docker rm -f sonarqube`.
+
+## Troubleshooting
+
+| Problem | Cause and fix |
+|---|---|
+| `Tool type "jdk" does not have an install of "jdk-17"` | The tool name in *Manage Jenkins → Tools* must be exactly `jdk-17` (and `maven-3`) |
+| `permission denied ... /var/run/docker.sock` | Add the Jenkins user to the `docker` group and restart Jenkins |
+| Trivy stage fails | A CRITICAL CVE with a fix exists in the base image. Rebuild to get the patched base image, or update the `FROM` tags |
+| Quality gate waits forever | The SonarQube webhook to Jenkins is missing or wrong |
+| Smoke test fails after deploy | Check port 80 in the security group, then follow the rollback runbook |
+
+## Interview talking points
+
+- **Why tag images with the build number, not only `latest`?** A rollback needs
+  an exact, immutable tag to go back to.
+- **Why does the smoke test use `curl -f`?** It turns any HTTP error into a
+  non-zero exit code, so a broken deploy fails the build.
+- **Why save `previous-tag` on the server?** The rollback does not depend on
+  Jenkins being up or on anyone remembering the last good build.
+- **Why is the menu in `MenuService`, not in the servlet?** Logic outside the
+  servlet can be unit-tested without a container.
 
 ## License
 

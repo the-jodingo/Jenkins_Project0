@@ -13,3 +13,6 @@ target/
 
 # OS
 .DS_Store
+
+# Ansible: your real server list
+ansible/inventory.ini

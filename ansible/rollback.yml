@@ -1,0 +1,54 @@
+---
+# Rolls the Pizza Shop container back to the previous tag.
+#
+#   ansible-playbook -i inventory.ini rollback.yml -e image_repo=<dockerhub-user>/pizza-shop
+#   # or pick a tag yourself:
+#   ansible-playbook -i inventory.ini rollback.yml -e image_repo=<...> -e image_tag=41
+
+- name: Roll back Pizza Shop
+  hosts: web
+  become: true
+  vars:
+    image_repo: "your-dockerhub-username/pizza-shop"
+    container_name: pizza-shop
+    host_port: 80
+    state_dir: /opt/pizza-shop
+
+  tasks:
+    - name: Read the saved previous tag
+      ansible.builtin.slurp:
+        src: "{{ state_dir }}/previous-tag"
+      register: previous
+      when: image_tag is not defined
+
+    - name: Choose the rollback tag
+      ansible.builtin.set_fact:
+        rollback_tag: "{{ image_tag | default((previous.content | b64decode).strip()) }}"
+
+    - name: Show the rollback target
+      ansible.builtin.debug:
+        msg: "Rolling back to {{ image_repo }}:{{ rollback_tag }}"
+
+    - name: Run the previous image
+      community.docker.docker_container:
+        name: "{{ container_name }}"
+        image: "{{ image_repo }}:{{ rollback_tag }}"
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "{{ host_port }}:8080"
+
+    - name: Wait until /health returns 200
+      ansible.builtin.uri:
+        url: "http://localhost:{{ host_port }}/health"
+        status_code: 200
+      register: health
+      retries: 24
+      delay: 5
+      until: health.status == 200
+
+    - name: Record the running tag
+      ansible.builtin.copy:
+        dest: "{{ state_dir }}/current-tag"
+        content: "{{ rollback_tag }}\n"
+        mode: "0644"

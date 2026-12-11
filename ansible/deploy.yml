@@ -1,0 +1,82 @@
+---
+# Deploys the Pizza Shop container to Ubuntu servers in the [web] group.
+#
+#   ansible-playbook -i inventory.ini deploy.yml \
+#     -e image_repo=<dockerhub-user>/pizza-shop -e image_tag=<tag>
+#
+# Before it replaces the container, it saves the running tag in
+# /opt/pizza-shop/previous-tag so rollback.yml can return to it.
+
+- name: Deploy Pizza Shop
+  hosts: web
+  become: true
+  vars:
+    image_repo: "your-dockerhub-username/pizza-shop"
+    image_tag: "latest"
+    container_name: pizza-shop
+    host_port: 80
+    state_dir: /opt/pizza-shop
+
+  tasks:
+    - name: Install Docker and the Python Docker SDK
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - python3-docker
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Start Docker and enable it at boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create the state directory
+      ansible.builtin.file:
+        path: "{{ state_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Read the container that is running now
+      community.docker.docker_container_info:
+        name: "{{ container_name }}"
+      register: current
+
+    - name: Save the running tag for rollback
+      ansible.builtin.copy:
+        dest: "{{ state_dir }}/previous-tag"
+        content: "{{ current.container.Config.Image.split(':') | last }}\n"
+        mode: "0644"
+      when: current.exists
+
+    - name: Pull the new image
+      community.docker.docker_image:
+        name: "{{ image_repo }}"
+        tag: "{{ image_tag }}"
+        source: pull
+
+    - name: Run the new container
+      community.docker.docker_container:
+        name: "{{ container_name }}"
+        image: "{{ image_repo }}:{{ image_tag }}"
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "{{ host_port }}:8080"
+
+    - name: Wait until /health returns 200
+      ansible.builtin.uri:
+        url: "http://localhost:{{ host_port }}/health"
+        status_code: 200
+      register: health
+      retries: 24
+      delay: 5
+      until: health.status == 200
+
+    - name: Record the deployed tag
+      ansible.builtin.copy:
+        dest: "{{ state_dir }}/current-tag"
+        content: "{{ image_tag }}\n"
+        mode: "0644"

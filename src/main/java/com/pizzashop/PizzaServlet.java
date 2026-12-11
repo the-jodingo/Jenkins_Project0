@@ -2,7 +2,6 @@ package com.pizzashop;
 
 import java.io.IOException;
 import java.io.PrintWriter;
-import javax.servlet.ServletException;
 import javax.servlet.annotation.WebServlet;
 import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
@@ -10,55 +9,43 @@ import javax.servlet.http.HttpServletResponse;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
-/**
- * PizzaServlet serves the pizza menu as a JSON API at /api/pizzas.
- */
+/** Serves the pizza menu as JSON at /api/pizzas. */
 @WebServlet("/api/pizzas")
 public class PizzaServlet extends HttpServlet {
 
     private static final long serialVersionUID = 1L;
 
-    private JsonArray buildMenu() {
-        JsonObject margherita = new JsonObject();
-        margherita.addProperty("name", "Cheese Margherita");
-        margherita.addProperty("description", "Classic Italian cheese pizza with fresh mozzarella and San Marzano tomatoes");
-        margherita.addProperty("price", 12.99);
-        margherita.addProperty("emoji", "🧀");
+    private final transient MenuService menuService;
 
-        JsonObject pepperoni = new JsonObject();
-        pepperoni.addProperty("name", "Pepperoni Classic");
-        pepperoni.addProperty("description", "Savory pepperoni pizza with extra cheese and crispy crust");
-        pepperoni.addProperty("price", 16.99);
-        pepperoni.addProperty("emoji", "🌶️");
+    public PizzaServlet() {
+        this(new MenuService());
+    }
 
-        JsonObject veggie = new JsonObject();
-        veggie.addProperty("name", "Veggie Delight");
-        veggie.addProperty("description", "Fresh vegetables, bell peppers, olives, and mozzarella");
-        veggie.addProperty("price", 14.50);
-        veggie.addProperty("emoji", "🥦");
-
-        JsonArray menu = new JsonArray();
-        menu.add(margherita);
-        menu.add(pepperoni);
-        menu.add(veggie);
-        return menu;
+    PizzaServlet(MenuService menuService) {
+        this.menuService = menuService;
     }
 
     @Override
-    protected void doGet(HttpServletRequest request, HttpServletResponse response)
-            throws ServletException, IOException {
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        JsonArray items = new JsonArray();
+        for (Pizza pizza : menuService.getMenu()) {
+            JsonObject item = new JsonObject();
+            item.addProperty("name", pizza.name());
+            item.addProperty("description", pizza.description());
+            item.addProperty("price", pizza.price());
+            item.addProperty("emoji", pizza.emoji());
+            items.add(item);
+        }
+
+        JsonObject body = new JsonObject();
+        body.add("menu", items);
+        body.addProperty("shopName", MenuService.SHOP_NAME);
+        body.addProperty("deliveryTime", MenuService.DELIVERY_TIME);
 
         response.setContentType("application/json");
         response.setCharacterEncoding("UTF-8");
-
-        JsonArray menu = buildMenu();
-        JsonObject result = new JsonObject();
-        result.add("menu", menu);
-        result.addProperty("shopName", "Pizza Shop");
-        result.addProperty("deliveryTime", "30-45 mins");
-
         PrintWriter out = response.getWriter();
-        out.print(result.toString());
+        out.print(body);
         out.flush();
     }
 }
